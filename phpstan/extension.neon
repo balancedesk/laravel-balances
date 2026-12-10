@@ -1,0 +1,5 @@
+# Include this from your own phpstan.neon so PHPStan knows the relations
+# BalanceDesk adds to bavix's Wallet model (balanceFreeze, balanceOperations).
+parameters:
+    stubFiles:
+        - Wallet.stub

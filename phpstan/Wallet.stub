@@ -1,0 +1,49 @@
+<?php
+
+namespace Bavix\Wallet\Models;
+
+use BalanceDesk\Balances\Models\BalanceOperation;
+use BalanceDesk\Balances\Models\WalletFreeze;
+use DateTimeInterface;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
+
+/**
+ * A stub's docblock replaces the class's own, so this repeats bavix 12.1's Wallet docblock
+ * and adds the two relations BalancesServiceProvider registers at runtime.
+ *
+ * @property class-string $holder_type
+ * @property int|non-empty-string $holder_id
+ * @property string $name
+ * @property string $slug
+ * @property non-empty-string $uuid
+ * @property string $description
+ * @property null|array<mixed> $meta
+ * @property int $decimal_places
+ * @property Model $holder
+ * @property non-empty-string $credit
+ * @property string $currency
+ * @property DateTimeInterface $created_at
+ * @property DateTimeInterface $updated_at
+ * @property DateTimeInterface $deleted_at
+ * @property HasMany<Transaction, self> $walletTransactions
+ * @property MorphMany<Transaction, Model> $transactions
+ * @property HasMany<Transfer, self> $transfers
+ * @property HasMany<Transfer, self> $receivedTransfers
+ * @property-read WalletFreeze|null $balanceFreeze
+ * @property-read Collection<int, BalanceOperation> $balanceOperations
+ *
+ * @method int getKey()
+ * @method HasMany<Transaction, self> walletTransactions()
+ * @method MorphMany<Transaction, Model> transactions()
+ * @method HasMany<Transfer, self> transfers()
+ * @method HasMany<Transfer, self> receivedTransfers()
+ * @method HasOne<WalletFreeze, $this> balanceFreeze()
+ * @method HasMany<BalanceOperation, $this> balanceOperations()
+ */
+class Wallet
+{
+}

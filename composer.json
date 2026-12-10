@@ -1,0 +1,52 @@
+{
+    "name": "balancedesk/laravel-balances",
+    "description": "Audited points, store credit and wallet operations for Laravel, built on bavix/laravel-wallet.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["laravel", "wallet", "points", "store-credit", "loyalty", "ledger"],
+    "require": {
+        "php": "^8.3",
+        "bavix/laravel-wallet": "^12.1.3",
+        "brick/math": "^1.0",
+        "illuminate/contracts": "^13.0",
+        "illuminate/database": "^13.0",
+        "illuminate/support": "^13.0"
+    },
+    "require-dev": {
+        "larastan/larastan": "^3",
+        "laravel/pint": "^1.24",
+        "orchestra/testbench": "^11.3",
+        "pestphp/pest": "^4.1|^5.0",
+        "pestphp/pest-plugin-laravel": "^4.1|^5.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "BalanceDesk\\Balances\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "BalanceDesk\\Balances\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "BalanceDesk\\Balances\\BalancesServiceProvider"
+            ]
+        }
+    },
+    "scripts": {
+        "test": "pest",
+        "format": "pint",
+        "analyse": "phpstan analyse --memory-limit=1G"
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

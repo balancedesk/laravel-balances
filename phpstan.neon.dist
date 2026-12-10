@@ -1,0 +1,9 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+
+parameters:
+    level: 6
+    paths:
+        - src
+        # A model that uses HasBalances, so the trait is analysed (PHPStan skips unused traits).
+        - tests/Fixtures/User.php
