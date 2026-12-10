@@ -4,6 +4,12 @@ All notable changes to `balancedesk/laravel-balances` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 package uses [Semantic Versioning](https://semver.org/).
 
+## 1.0.1 - 2026-12-09
+
+### Changed
+
+- `composer.json` lists the homepage, issue tracker and source repository. No code changes.
+
 ## 1.0.0 - 2026-12-09
 
 First release.

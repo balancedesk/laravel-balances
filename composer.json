@@ -3,6 +3,11 @@
     "description": "Audited points, store credit and wallet operations for Laravel, built on bavix/laravel-wallet.",
     "type": "library",
     "license": "MIT",
+    "homepage": "https://balancedesk.dev",
+    "support": {
+        "issues": "https://github.com/balancedesk/laravel-balances/issues",
+        "source": "https://github.com/balancedesk/laravel-balances"
+    },
     "keywords": ["laravel", "wallet", "points", "store-credit", "loyalty", "ledger"],
     "require": {
         "php": "^8.3",
