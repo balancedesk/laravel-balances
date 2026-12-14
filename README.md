@@ -1,18 +1,23 @@
 # BalanceDesk core (balancedesk/laravel-balances)
 
+[![tests](https://github.com/balancedesk/laravel-balances/actions/workflows/tests.yml/badge.svg)](https://github.com/balancedesk/laravel-balances/actions/workflows/tests.yml)
+
 Safe, audited balance changes for Laravel apps, on top of
 [`bavix/laravel-wallet`](https://github.com/bavix/laravel-wallet). Points, store credit,
 gift balances: any number of balance types per user, each with its own decimal places,
 overdraft rule and per-operation limit.
 
+Full documentation: [balancedesk.dev/docs](https://balancedesk.dev/docs/). The paid Filament admin
+built on this core is [BalanceDesk for Filament](https://balancedesk.dev/).
+
 What it adds over calling the wallet directly:
 
 - **One service for every change**: `credit`, `debit`, `adjustTo`, `transfer`, `reverse`, `freeze`, `unfreeze`.
 - **A reason on everything**: free text (min length) plus an optional reason code.
-- **Append-only audit log** (`balance_operations`): who, why, amount, balance before and after, IP, the wallet transaction UUIDs it produced. Updates and deletes throw.
+- **Append-only audit log** (`balance_operations`): who, why, amount, balance before and after, IP, the wallet transaction UUIDs it produced. Updating or deleting a row through Eloquent throws.
 - **Idempotency keys**: a retried request returns the first result instead of posting twice. Reusing a key for a different request throws instead of silently returning the wrong row.
 - **Freezes**: a frozen wallet refuses every change until it's unfrozen.
-- **Limits**: a max amount per operation for each type, with an explicit bypass flag.
+- **Limits**: a max amount per operation for each configured type, with an explicit bypass flag.
 - **Row locks and one DB transaction per operation**: `SELECT ... FOR UPDATE` on every wallet involved, so two workers can't overdraw a wallet or lose each other's changes. The race tests in `tests/Concurrency` show it with forked workers on PostgreSQL and MySQL. Events fire after commit.
 - **Deadlocks and lock timeouts** surface as `WalletBusy` ("try again"), never a raw database error.
 - **A ledger check**: `php artisan balances:check` lists any wallet whose balance doesn't match the sum of its transactions.
@@ -133,6 +138,9 @@ wallet whose balance has drifted from its ledger. It exits non-zero when one has
 - `Balances::balanceOf()` reads the committed row when no transaction is open. Inside a transaction it includes changes made earlier in that transaction. Prefer it over `$wallet->balance`, which can be stale in queue workers and Octane.
 - Keep the `wallets` table and the `balance_operations` table on the same database connection so they commit together.
 - Use PostgreSQL or MySQL in production. SQLite is fine for tests but can't show real concurrency, and it returns decimals loosely.
+- The audit log is append-only at the model level: `$operation->update()`, `save()` and `delete()` throw. Query-builder writes such as `BalanceOperation::query()->update()` or `DB::table('balance_operations')` skip model events, so they aren't blocked. To enforce it in the database too, run the app as a database user without `UPDATE` and `DELETE` on that table, or add a trigger.
+- Limits come from the configured balance types. A wallet whose slug isn't a configured type, such as bavix's `default` wallet, has no per-operation limit. Add a type for every wallet slug you change through `Balances` if you want a ceiling on it.
+- The actor can be any model with an integer, UUID or ULID key: `actor_id` is a string column, like `holder_id`, so it reads back as a string.
 - If a holder model implements bavix's `Taxable` (transfer fees), transfer `balance_after` figures in the audit log won't include the fee. Fees aren't supported yet.
 
 ## PHPStan and Larastan
@@ -155,17 +163,20 @@ composer install && vendor/bin/pest
 
 The race tests fork worker processes that hit the same wallet at once, on PostgreSQL or
 MySQL. They are skipped unless a database is configured (they need the `pcntl` and `posix`
-extensions). CI runs them three times in a row on PostgreSQL 17 and MySQL 8.4.
+extensions). CI runs them three times in a row on PostgreSQL 17 and MySQL 8.4, together with
+the `Database` suite, which checks the schema against things SQLite doesn't enforce, such as
+UUID and ULID actor keys. The workflow is in `.github/workflows/tests.yml`; runs are public on
+the [Actions tab](https://github.com/balancedesk/laravel-balances/actions).
 
 ```bash
 # PostgreSQL (the default driver)
 BALANCES_DB_DATABASE=balances_test BALANCES_DB_USERNAME=postgres BALANCES_DB_PASSWORD=secret \
-  vendor/bin/pest --testsuite=Concurrency
+  vendor/bin/pest --testsuite=Concurrency,Database
 
 # MySQL, for example in Docker:
 # docker run -d -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=balances_test -p 33306:3306 mysql:8.4
 BALANCES_DB_DRIVER=mysql BALANCES_DB_PORT=33306 BALANCES_DB_DATABASE=balances_test \
-  BALANCES_DB_USERNAME=root BALANCES_DB_PASSWORD=secret vendor/bin/pest --testsuite=Concurrency
+  BALANCES_DB_USERNAME=root BALANCES_DB_PASSWORD=secret vendor/bin/pest --testsuite=Concurrency,Database
 ```
 
 `BALANCES_DB_HOST` defaults to `127.0.0.1` and `BALANCES_DB_PORT` to the driver's usual port.

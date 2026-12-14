@@ -14,7 +14,10 @@ return new class extends Migration
             $table->id();
             $table->unsignedBigInteger('wallet_id')->unique();
             $table->text('reason');
-            $table->nullableMorphs('actor');
+            // Strings so an actor keyed by an integer, a UUID or a ULID all fit.
+            $table->string('actor_type')->nullable();
+            $table->string('actor_id', 64)->nullable();
+            $table->index(['actor_type', 'actor_id']);
             $table->timestamp('created_at')->useCurrent();
         });
     }

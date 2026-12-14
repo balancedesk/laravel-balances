@@ -15,7 +15,8 @@ use Illuminate\Support\Carbon;
 use LogicException;
 
 /**
- * One row per admin or system action. Append-only: updates and deletes throw.
+ * One row per admin or system action. Append-only: updating or deleting a model instance throws.
+ * Query-builder writes skip model events and are not blocked here.
  *
  * @property int $id
  * @property string $uuid

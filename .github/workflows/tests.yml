@@ -1,0 +1,112 @@
+# CI for the public balancedesk/laravel-balances repository.
+#
+# This package is developed in a private monorepo and copied here on every release, so this
+# file runs only in this repository. It repeats the monorepo's core jobs so the results are
+# public: the test suite on SQLite, the race tests three times on PostgreSQL 17 and MySQL 8.4,
+# and Pint plus Larastan.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sqlite:
+    name: PHP ${{ matrix.php }}, ${{ matrix.stability }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.3', '8.4']
+        stability: [prefer-lowest, prefer-stable]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: pdo_sqlite
+          coverage: none
+      - run: composer update --${{ matrix.stability }} --prefer-dist --no-interaction --no-progress
+      - run: vendor/bin/pest
+
+  postgres:
+    name: PostgreSQL 17 (race tests x3)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: balances
+          POSTGRES_PASSWORD: secret
+          POSTGRES_DB: balances_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U balances"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      BALANCES_DB_DRIVER: pgsql
+      BALANCES_DB_HOST: 127.0.0.1
+      BALANCES_DB_PORT: 5432
+      BALANCES_DB_DATABASE: balances_test
+      BALANCES_DB_USERNAME: balances
+      BALANCES_DB_PASSWORD: secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_pgsql, pcntl, posix
+          coverage: none
+      - run: composer update --prefer-stable --prefer-dist --no-interaction --no-progress
+      # A race that passes once by luck should not pass three times.
+      - run: for i in 1 2 3; do vendor/bin/pest --testsuite=Concurrency || exit 1; done
+      - run: vendor/bin/pest --testsuite=Database
+
+  mysql:
+    name: MySQL 8.4 (race tests x3)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: secret
+          MYSQL_DATABASE: balances_test
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -psecret"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      BALANCES_DB_DRIVER: mysql
+      BALANCES_DB_HOST: 127.0.0.1
+      BALANCES_DB_PORT: 3306
+      BALANCES_DB_DATABASE: balances_test
+      BALANCES_DB_USERNAME: root
+      BALANCES_DB_PASSWORD: secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_mysql, pcntl, posix
+          coverage: none
+      - run: composer update --prefer-stable --prefer-dist --no-interaction --no-progress
+      - run: for i in 1 2 3; do vendor/bin/pest --testsuite=Concurrency || exit 1; done
+      - run: vendor/bin/pest --testsuite=Database
+
+  static:
+    name: Pint and Larastan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+      - run: composer update --prefer-stable --prefer-dist --no-interaction --no-progress
+      - run: vendor/bin/pint --test
+      - run: composer analyse -- --no-progress

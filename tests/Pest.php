@@ -17,7 +17,7 @@ uses(TestCase::class)
     ->afterEach(fn () => expect(app(LedgerCheck::class)->drift())->toBe([]))
     ->in('Feature');
 
-uses(RealDatabaseTestCase::class)->in('Concurrency');
+uses(RealDatabaseTestCase::class)->in('Concurrency', 'Database');
 
 function makeUser(string $name = 'Customer'): User
 {

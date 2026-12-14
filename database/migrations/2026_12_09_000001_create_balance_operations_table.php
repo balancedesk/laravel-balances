@@ -32,7 +32,9 @@ return new class extends Migration
             $table->text('reason');
             $table->string('reason_code', 64)->nullable()->index();
 
-            $table->nullableMorphs('actor');
+            // Strings, like holder_id, so an actor keyed by an integer, a UUID or a ULID all fit.
+            $table->string('actor_type')->nullable();
+            $table->string('actor_id', 64)->nullable();
             $table->json('transaction_uuids')->nullable();
             // A reversal points at the operation it undoes; unique so it can only be reversed once.
             $table->unsignedBigInteger('reverses_operation_id')->nullable()->unique();
@@ -42,6 +44,7 @@ return new class extends Migration
             $table->timestamp('created_at')->useCurrent()->index();
 
             $table->index(['holder_type', 'holder_id']);
+            $table->index(['actor_type', 'actor_id']);
         });
     }
 
