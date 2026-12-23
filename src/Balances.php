@@ -23,10 +23,14 @@ use Bavix\Wallet\Internal\Exceptions\TransactionFailedException;
 use Bavix\Wallet\Models\Wallet;
 use Bavix\Wallet\Services\AtomicServiceInterface;
 use Bavix\Wallet\Services\BookkeeperServiceInterface;
+use Bavix\Wallet\Services\RegulatorServiceInterface;
+use Brick\Math\BigDecimal;
 use Closure;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\DetectsConcurrencyErrors;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Str;
@@ -55,13 +59,14 @@ final class Balances
     public function __construct(
         private readonly AtomicServiceInterface $atomic,
         private readonly BookkeeperServiceInterface $bookkeeper,
+        private readonly RegulatorServiceInterface $regulator,
         private readonly BalanceTypes $types,
         private readonly Dispatcher $events,
     ) {}
 
-    public function credit(Wallet $wallet, string|int $amount, OperationContext $context): BalanceOperation
+    public function credit(Wallet $wallet, string|int|float $amount, OperationContext $context): BalanceOperation
     {
-        $type = $this->types->forWallet($wallet);
+        $type = $this->typeOf($wallet);
         $amount = Amount::positive($amount, $type->decimalPlaces);
 
         $expect = ['type' => OperationType::Credit, 'wallet_id' => $wallet->getKey(), 'amount' => $amount];
@@ -70,7 +75,7 @@ final class Balances
             $this->assertNotFrozen($wallet);
             $this->assertWithinLimit($type, $amount, $context);
 
-            $before = $this->balanceOf($wallet);
+            $before = $this->lockedBalance($wallet);
             $uuid = (string) Str::uuid();
             $transaction = $wallet->depositFloat($amount, $this->transactionMeta($uuid, $context));
 
@@ -88,9 +93,9 @@ final class Balances
         });
     }
 
-    public function debit(Wallet $wallet, string|int $amount, OperationContext $context): BalanceOperation
+    public function debit(Wallet $wallet, string|int|float $amount, OperationContext $context): BalanceOperation
     {
-        $type = $this->types->forWallet($wallet);
+        $type = $this->typeOf($wallet);
         $amount = Amount::positive($amount, $type->decimalPlaces);
 
         $expect = ['type' => OperationType::Debit, 'wallet_id' => $wallet->getKey(), 'amount' => Amount::negate($amount)];
@@ -99,7 +104,7 @@ final class Balances
             $this->assertNotFrozen($wallet);
             $this->assertWithinLimit($type, $amount, $context);
 
-            $before = $this->balanceOf($wallet);
+            $before = $this->lockedBalance($wallet);
             $this->assertCanCover($type, $before, $amount);
 
             $uuid = (string) Str::uuid();
@@ -121,9 +126,9 @@ final class Balances
     }
 
     /** Set the balance to an exact figure, e.g. after a support investigation. Records the signed difference. */
-    public function adjustTo(Wallet $wallet, string|int $target, OperationContext $context): BalanceOperation
+    public function adjustTo(Wallet $wallet, string|int|float $target, OperationContext $context): BalanceOperation
     {
-        $type = $this->types->forWallet($wallet);
+        $type = $this->typeOf($wallet);
         $target = Amount::target($target, $type->decimalPlaces, $type->allowNegative);
 
         $expect = ['type' => OperationType::Adjust, 'wallet_id' => $wallet->getKey(), 'balance_after' => $target];
@@ -131,7 +136,7 @@ final class Balances
         return $this->guarded([$wallet], $context, $expect, function () use ($wallet, $type, $target, $context): BalanceOperation {
             $this->assertNotFrozen($wallet);
 
-            $before = $this->balanceOf($wallet);
+            $before = $this->lockedBalance($wallet);
             $delta = Amount::sub($target, $before, $type->decimalPlaces);
 
             if (Amount::isZero($delta)) {
@@ -161,7 +166,7 @@ final class Balances
         });
     }
 
-    public function transfer(Wallet $from, Wallet $to, string|int $amount, OperationContext $context): BalanceOperation
+    public function transfer(Wallet $from, Wallet $to, string|int|float $amount, OperationContext $context): BalanceOperation
     {
         if ($from->is($to)) {
             throw new OperationNotAllowed('Choose a different wallet to transfer to.');
@@ -171,7 +176,7 @@ final class Balances
             throw new OperationNotAllowed('Transfers must be between wallets of the same balance type.');
         }
 
-        $type = $this->types->forWallet($from);
+        $type = $this->typeOf($from);
         $amount = Amount::positive($amount, $type->decimalPlaces);
 
         $expect = [
@@ -186,9 +191,9 @@ final class Balances
             $this->assertNotFrozen($to);
             $this->assertWithinLimit($type, $amount, $context);
 
-            $before = $this->balanceOf($from);
+            $before = $this->lockedBalance($from);
             $this->assertCanCover($type, $before, $amount);
-            $toBefore = $this->balanceOf($to);
+            $toBefore = $this->lockedBalance($to);
 
             $uuid = (string) Str::uuid();
             $transfer = $from->forceTransferFloat($to, $amount, $this->transactionMeta($uuid, $context));
@@ -221,7 +226,7 @@ final class Balances
 
         /** @var Wallet $wallet */
         $wallet = $original->wallet()->firstOrFail();
-        $type = $this->types->forWallet($wallet);
+        $type = $this->typeOf($wallet);
         $amount = Amount::scale(Amount::negate($original->amount), $type->decimalPlaces);
 
         $expect = ['type' => OperationType::Reversal, 'reverses_operation_id' => $original->getKey()];
@@ -237,7 +242,7 @@ final class Balances
 
                 $this->assertNotFrozen($wallet);
 
-                $before = $this->balanceOf($wallet);
+                $before = $this->lockedBalance($wallet);
                 $uuid = (string) Str::uuid();
                 $meta = $this->transactionMeta($uuid, $context);
 
@@ -269,7 +274,7 @@ final class Balances
     /** Block every balance change on this wallet (through this package) until it is unfrozen. */
     public function freeze(Wallet $wallet, OperationContext $context): BalanceOperation
     {
-        $type = $this->types->forWallet($wallet);
+        $type = $this->typeOf($wallet);
 
         $expect = ['type' => OperationType::Freeze, 'wallet_id' => $wallet->getKey()];
 
@@ -285,7 +290,7 @@ final class Balances
                 'actor_id' => $context->actor?->getKey(),
             ]);
 
-            $balance = $this->balanceOf($wallet);
+            $balance = $this->lockedBalance($wallet);
 
             return $this->record(
                 uuid: (string) Str::uuid(),
@@ -302,7 +307,7 @@ final class Balances
 
     public function unfreeze(Wallet $wallet, OperationContext $context): BalanceOperation
     {
-        $type = $this->types->forWallet($wallet);
+        $type = $this->typeOf($wallet);
 
         $expect = ['type' => OperationType::Unfreeze, 'wallet_id' => $wallet->getKey()];
 
@@ -313,7 +318,7 @@ final class Balances
                 throw new OperationNotAllowed('This wallet is not frozen.');
             }
 
-            $balance = $this->balanceOf($wallet);
+            $balance = $this->lockedBalance($wallet);
 
             return $this->record(
                 uuid: (string) Str::uuid(),
@@ -336,19 +341,41 @@ final class Balances
     /**
      * Current balance as a decimal string at the wallet's precision, e.g. "12.50".
      *
-     * Outside a transaction this reads the committed row, because bavix's cached figure can be
-     * stale in long-running processes (queue workers, Octane). Inside a transaction it asks bavix,
-     * which includes changes made earlier in the same transaction that are not written yet.
+     * This reads the row, because bavix's cached figure can be stale in long-running processes
+     * (queue workers, Octane). The exception is a wallet with changes earlier in the caller's
+     * transaction: bavix writes those to the row on commit, so until then it has the right figure.
      */
     public function balanceOf(Wallet $wallet): string
     {
-        if ($wallet->exists && $wallet->getConnection()->transactionLevel() === 0) {
-            $minor = $wallet->newQueryWithoutScopes()->whereKey($wallet->getKey())->toBase()->value('balance');
+        $pending = $wallet->getConnection()->transactionLevel() > 0
+            && ! BigDecimal::of($this->regulator->diff($wallet))->isZero();
 
-            return Amount::fromMinor((string) ($minor ?? 0), $wallet->decimal_places);
+        if ($pending || ! $wallet->exists) {
+            return $this->lockedBalance($wallet);
         }
 
+        $minor = $wallet->newQueryWithoutScopes()->whereKey($wallet->getKey())->toBase()->value('balance');
+
+        return Amount::fromMinor((string) ($minor ?? 0), $wallet->decimal_places);
+    }
+
+    /** The balance bavix works from. Only current for a wallet that lockAndSync() has just locked. */
+    private function lockedBalance(Wallet $wallet): string
+    {
         return Amount::fromMinor((string) $wallet->balance, $wallet->decimal_places);
+    }
+
+    private function typeOf(Wallet $wallet): BalanceType
+    {
+        // More places than the audit table keeps would be rounded there, and a reversal
+        // or a replay would then work from the rounded amount.
+        if ($wallet->decimal_places > Amount::MAX_DECIMAL_PLACES) {
+            throw new OperationNotAllowed(
+                "This wallet uses {$wallet->decimal_places} decimal places. At most ".Amount::MAX_DECIMAL_PLACES.' decimal places are supported.'
+            );
+        }
+
+        return $this->types->forWallet($wallet);
     }
 
     /**
@@ -373,23 +400,36 @@ final class Balances
         // ORDER BY ... FOR UPDATE for the rows) so two opposite transfers cannot deadlock.
         usort($wallets, fn (Wallet $a, Wallet $b): int => $a->getKey() <=> $b->getKey());
 
-        try {
-            return $this->atomic->blocks($wallets, function () use ($wallets, $context, $expect, $callback): BalanceOperation {
-                $this->lockAndSync($wallets);
+        // Inside the caller's own transaction bavix neither opens nor rolls back one of its own.
+        $nested = $wallets[0]->getConnection()->transactionLevel() > 0;
 
-                return $this->findReplay($context, $expect) ?? $callback();
-            });
+        $operation = function () use ($wallets, $context, $expect, $callback): BalanceOperation {
+            $this->lockAndSync($wallets);
+
+            return $this->findReplay($context, $expect) ?? $callback();
+        };
+
+        try {
+            return $this->atomic->blocks(
+                $wallets,
+                $nested ? fn (): BalanceOperation => $this->inSavepoint($wallets, $operation) : $operation,
+            );
         } catch (Throwable $exception) {
             $exception = $this->unwrap($exception);
 
+            if ($nested && $this->endedCallersTransaction($exception)) {
+                throw $exception;
+            }
+
             if ($exception instanceof LockTimeoutException
+                || $exception instanceof DeadlockException
                 || ($exception instanceof QueryException && $this->causedByConcurrencyError($exception))) {
-                throw new WalletBusy;
+                throw new WalletBusy(previous: $exception);
             }
 
             if ($exception instanceof UniqueConstraintViolationException) {
                 // A concurrent request with the same idempotency key committed first.
-                if (($existing = $this->findReplay($context, $expect)) !== null) {
+                if (($existing = $this->findReplay($context, $expect, latest: $nested)) !== null) {
                     return $existing;
                 }
 
@@ -398,6 +438,47 @@ final class Balances
 
             throw $exception;
         }
+    }
+
+    /**
+     * Run an operation inside the caller's open transaction so that, if it fails, nothing of it
+     * stays there. bavix writes its ledger entry before our audit row, so a failure in between
+     * would otherwise leave the money moved when the caller catches the exception and commits.
+     *
+     * The savepoint undoes the rows. bavix also holds each wallet's pending change in memory
+     * until the outer commit, so that is put back to what it was before the operation.
+     *
+     * @param  list<Wallet>  $wallets
+     * @param  Closure(): BalanceOperation  $operation
+     */
+    private function inSavepoint(array $wallets, Closure $operation): BalanceOperation
+    {
+        $pending = array_map(fn (Wallet $wallet): string => $this->regulator->diff($wallet), $wallets);
+
+        try {
+            return $wallets[0]->getConnection()->transaction($operation);
+        } catch (Throwable $exception) {
+            foreach ($wallets as $index => $wallet) {
+                $added = BigDecimal::of($this->regulator->diff($wallet))->minus($pending[$index]);
+
+                if (! $added->isZero()) {
+                    $this->regulator->decrease($wallet, (string) $added);
+                }
+            }
+
+            throw $exception;
+        }
+    }
+
+    /**
+     * MySQL answers a deadlock by rolling back the whole transaction, the caller's work included.
+     * "Nothing was changed" would be untrue, so the caller gets Laravel's DeadlockException, which
+     * DB::transaction() also needs to see to run its remaining attempts.
+     */
+    private function endedCallersTransaction(Throwable $exception): bool
+    {
+        return $exception instanceof DeadlockException
+            && str_contains($exception->getMessage(), 'Deadlock found when trying to get lock');
     }
 
     /**
@@ -414,6 +495,13 @@ final class Balances
     private function lockAndSync(array $wallets): void
     {
         $first = $wallets[0];
+
+        // bavix opens no transaction when it believes this process already holds the wallet, which
+        // a refused bavix call inside an earlier transaction can leave behind for a few seconds.
+        // Nothing would be locked or written back then, so refuse instead.
+        if ($first->getConnection()->transactionLevel() === 0) {
+            throw new WalletBusy;
+        }
 
         $rows = $first->newQuery()
             ->whereKey(array_map(fn (Wallet $wallet): mixed => $wallet->getKey(), $wallets))
@@ -432,6 +520,13 @@ final class Balances
             $wallet->syncOriginalAttribute('balance');
             $this->bookkeeper->sync($wallet, $balance);
         }
+
+        // Register every wallet with bavix (a change of zero), so it lets go of them when the
+        // transaction ends even if the operation is refused. This has to follow all the syncs:
+        // it reads the balances, which must already be the locked ones.
+        foreach ($wallets as $wallet) {
+            $this->regulator->increase($wallet, 0);
+        }
     }
 
     /**
@@ -447,6 +542,7 @@ final class Balances
             && ($previous instanceof BalanceException
                 || $previous instanceof UniqueConstraintViolationException
                 || $previous instanceof LockTimeoutException
+                || $previous instanceof DeadlockException
                 || $previous instanceof QueryException)) {
             return $previous;
         }
@@ -454,17 +550,28 @@ final class Balances
         return $exception;
     }
 
-    /** @param  array<string, mixed>  $expect */
-    private function findReplay(OperationContext $context, array $expect): ?BalanceOperation
+    /**
+     * @param  array<string, mixed>  $expect
+     * @param  bool  $latest  read past the caller's snapshot (MySQL REPEATABLE READ), which only a locking read does
+     */
+    private function findReplay(OperationContext $context, array $expect, bool $latest = false): ?BalanceOperation
     {
         if ($context->idempotencyKey === null) {
             return null;
         }
 
-        $existing = BalanceOperation::query()->where('idempotency_key', $context->idempotencyKey)->first();
+        $existing = BalanceOperation::query()
+            ->where('idempotency_key', $context->idempotencyKey)
+            ->when($latest, fn (Builder $query) => $query->sharedLock())
+            ->first();
 
         if ($existing === null) {
             return null;
+        }
+
+        // MySQL's default collations ignore letter case, so the lookup can find someone else's key.
+        if ($existing->idempotency_key !== $context->idempotencyKey) {
+            throw new IdempotencyKeyReused("The idempotency key [{$context->idempotencyKey}] differs only in letter case or trailing spaces from one that is already used (#{$existing->getKey()}).");
         }
 
         foreach ($expect as $attribute => $value) {
@@ -486,7 +593,14 @@ final class Balances
 
     private function assertNotFrozen(Wallet $wallet): void
     {
-        if ($this->isFrozen($wallet)) {
+        // Inside the caller's transaction a plain read can miss a freeze committed since it began
+        // (MySQL REPEATABLE READ); a locking read can't. In our own, the first read follows the lock.
+        $frozen = WalletFreeze::query()
+            ->where('wallet_id', $wallet->getKey())
+            ->when($wallet->getConnection()->transactionLevel() > 1, fn (Builder $query) => $query->sharedLock())
+            ->exists();
+
+        if ($frozen) {
             throw new WalletFrozen;
         }
     }

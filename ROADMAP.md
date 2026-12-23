@@ -1,15 +1,15 @@
 # BalanceDesk roadmap
 
-1.0 ships the safe-change engine and the support console: credit, debit, set balance,
-transfer, freeze, reverse, an append-only audit log, CSV export, bulk credit, and
-row-locked operations proven under parallel load.
+Available now: the safe-change engine and the support console, with credit, debit, set balance,
+transfer, freeze, reverse, an append-only audit log, CSV export, bulk credit, and row-locked
+operations with race tests on PostgreSQL and MySQL. Since 1.1, staff can also credit many
+customers from a CSV upload.
 
 The dates are targets, not promises. Order follows what buyers ask for.
 
 ## v1.5: points that behave like points (target: Q2 2027)
 
 - **Points expiry.** Points expire N days after they were earned, oldest first (FIFO lots). This adds a `balance_lots` table filled on credit and drained on debit, a `balances:expire` scheduled command, and an "Expiring soon" column and filter in the console. Reversals and transfers carry their lots with them.
-- **Bulk award from a CSV upload.** Upload rows of customer and amount, preview the total, then run as a queued batch with one idempotency key per row and a downloadable results file.
 - **Four-eyes approval.** Adjustments over a per-type threshold wait for a second staff member to approve them, with the request and the approval both in the audit log.
 - **Expiry notices.** An event before points expire, so apps can email customers.
 
@@ -22,8 +22,10 @@ The dates are targets, not promises. Order follows what buyers ask for.
 
 ## Under consideration
 
+- Support for Filament panels with tenancy
 - Multi-currency store credit with exchange records
 - A customer-facing balance history component for your own frontend
 - Webhooks for balance changes, signed and retried
 
-Have a request? Email support or open an issue on the public core repo.
+Have a request? Email support@balancedesk.dev or
+[open an issue](https://github.com/balancedesk/laravel-balances/issues) on the public core repo.

@@ -4,6 +4,47 @@ All notable changes to `balancedesk/laravel-balances` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 package uses [Semantic Versioning](https://semver.org/).
 
+## 1.1.0 - 2026-12-22
+
+This release fixes two ways to end up with a wrong balance when `Balances` is called inside a
+transaction of your own. Update if your app does that. No migration is needed.
+
+### Upgrading
+
+Some calls that went through before are now refused, because their result was wrong:
+
+- A float with decimals, such as `12.5`, throws `InvalidAmount`. The facade used to cut it to `12`. Pass a string.
+- A wallet with more than 8 decimal places throws `OperationNotAllowed`. The audit log rounded its amounts, so a reversal could post the wrong amount.
+- An amount with more decimal places than the wallet itself has throws `InvalidAmount`, also when the wallet's type in the config allows more. The wallet used to round it.
+- An empty idempotency key, or one longer than 191 characters, throws `InvalidIdempotencyKey`.
+- On MySQL, a key that differs from an earlier one only in upper and lower case throws `IdempotencyKeyReused`. It used to return the earlier operation.
+- Inside your own transaction on MySQL, a deadlock throws Laravel's `DeadlockException` instead of `WalletBusy`, so `DB::transaction($callback, attempts: 3)` can retry it.
+
+On MySQL, `freeze()` now waits until other open transactions that called `Balances` have ended, because those transactions check for freezes with a lock.
+
+One limit remains, as before: don't roll back a nested transaction or savepoint of your own that contains a `Balances` call and then commit the outer one. The wallet's balance would keep the change. See [Inside your own transaction](https://github.com/balancedesk/laravel-balances#inside-your-own-transaction).
+
+After updating, run `php artisan balances:check` once. It lists any wallet whose balance doesn't match its ledger.
+
+### Fixed
+
+- After an operation was refused inside a caller's transaction, the next operation on that wallet could be recorded without changing the balance.
+- On MySQL, operations inside a caller's transaction could act on old data: the same idempotency key could post more than once, an operation could be reversed twice, and a wallet frozen a moment earlier could still be debited.
+- An operation refused inside a caller's transaction no longer affects the caller's other operations.
+- A wallet whose decimal places differ from its type's is checked against its own, instead of being rounded.
+- `balances:check` compares a wallet again before reporting it, so a change made while it runs is no longer reported as drift.
+- `balanceWallet()` says that the wallet was deleted, instead of throwing `ModelNotFoundException`.
+- Amounts too large to store throw `InvalidAmount` instead of a database error.
+
+### Added
+
+- `WalletBusy` carries the database's exception as `getPrevious()`.
+- Race tests for operations inside a caller's transaction, on PostgreSQL and MySQL. CI also runs on PHP 8.5.
+
+### Changed
+
+- The README explains how to use `Balances` inside your own transaction, and which index to add on PostgreSQL for `balances:check`.
+
 ## 1.0.2 - 2026-12-13
 
 ### Fixed

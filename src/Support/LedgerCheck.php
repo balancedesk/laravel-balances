@@ -47,6 +47,11 @@ final class LedgerCheck
                     $ledger = BigDecimal::of((string) ($sums[$wallet->getKey()] ?? 0));
 
                     if (! $balance->isEqualTo($ledger)) {
+                        // The two queries above can straddle someone else's commit, so look again in one.
+                        [$balance, $ledger] = $this->atOneMoment($wallet, $transactionModel);
+                    }
+
+                    if (! $balance->isEqualTo($ledger)) {
                         $drifted[] = [
                             'wallet_id' => $wallet->getKey(),
                             'uuid' => (string) $wallet->uuid,
@@ -59,5 +64,29 @@ final class LedgerCheck
             });
 
         return $drifted;
+    }
+
+    /**
+     * Balance and ledger from a single statement, which reads one consistent state.
+     *
+     * @param  class-string<Transaction>  $transactionModel
+     * @return array{BigDecimal, BigDecimal}
+     */
+    private function atOneMoment(Wallet $wallet, string $transactionModel): array
+    {
+        $row = $wallet->newQuery()
+            ->whereKey($wallet->getKey())
+            ->select('balance')
+            ->selectSub(
+                $transactionModel::query()
+                    ->whereColumn('wallet_id', $wallet->getQualifiedKeyName())
+                    ->where('confirmed', true)
+                    ->selectRaw('COALESCE(SUM(amount), 0)'),
+                'ledger',
+            )
+            ->toBase()
+            ->first();
+
+        return [BigDecimal::of((string) ($row->balance ?? 0)), BigDecimal::of((string) ($row->ledger ?? 0))];
     }
 }

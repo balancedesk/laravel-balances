@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BalanceDesk\Balances\Concerns;
 
+use BalanceDesk\Balances\Exceptions\OperationNotAllowed;
 use BalanceDesk\Balances\Support\BalanceTypes;
 use Bavix\Wallet\Models\Wallet;
 use Bavix\Wallet\Traits\HasWallets;
@@ -42,7 +43,14 @@ trait HasBalances
             ]));
         } catch (UniqueConstraintViolationException) {
             // Another request created it first (unique holder + slug index).
-            return $this->wallets()->where('slug', $balanceType->slug)->firstOrFail();
+            // That index also counts a soft-deleted wallet, which getWallet() doesn't return.
+            $existing = $this->wallets()->withTrashed()->where('slug', $balanceType->slug)->firstOrFail();
+
+            if ($existing->trashed()) {
+                throw new OperationNotAllowed("This customer's {$balanceType->label} wallet was deleted. Restore it to use it again.");
+            }
+
+            return $existing;
         }
     }
 }

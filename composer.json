@@ -1,6 +1,6 @@
 {
     "name": "balancedesk/laravel-balances",
-    "description": "Audited points, store credit and wallet operations for Laravel, built on bavix/laravel-wallet.",
+    "description": "Points, store credit and wallet balances for Laravel with an audit log, row locks and idempotency keys. Built on bavix/laravel-wallet, with an optional Filament 5 admin.",
     "type": "library",
     "license": "MIT",
     "homepage": "https://balancedesk.dev",
@@ -8,7 +8,7 @@
         "issues": "https://github.com/balancedesk/laravel-balances/issues",
         "source": "https://github.com/balancedesk/laravel-balances"
     },
-    "keywords": ["laravel", "wallet", "points", "store-credit", "loyalty", "ledger"],
+    "keywords": ["laravel", "wallet", "laravel-wallet", "bavix", "balance", "points", "store-credit", "loyalty", "ledger", "audit-log", "idempotency"],
     "require": {
         "php": "^8.3",
         "bavix/laravel-wallet": "^12.1.3",
@@ -23,6 +23,9 @@
         "orchestra/testbench": "^11.3",
         "pestphp/pest": "^4.1|^5.0",
         "pestphp/pest-plugin-laravel": "^4.1|^5.0"
+    },
+    "suggest": {
+        "balancedesk/filament-balances": "Filament 5 admin console for these balances (paid, see https://balancedesk.dev)"
     },
     "autoload": {
         "psr-4": {

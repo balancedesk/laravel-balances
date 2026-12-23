@@ -10,13 +10,19 @@ return [
     |--------------------------------------------------------------------------
     |
     | Each type maps to one bavix/laravel-wallet wallet per holder, keyed by
-    | slug. Points are usually whole numbers (0 decimal places); store credit
-    | and cash-like wallets usually use 2.
+    | slug. The array key ("store_credit") is the name you pass to
+    | balanceWallet(), and it is saved on every audit row.
     |
-    | allow_negative: lets a debit take the balance below zero (forceWithdraw).
-    | max_single_operation: a hard ceiling on one credit, debit, adjustment or
-    |   transfer. Actors who pass the "balances.override-limits" gate may go
-    |   above it. Null means no limit.
+    | decimal_places: points are usually whole numbers (0); store credit and
+    |   cash-like wallets usually use 2. A wallet keeps the value it was
+    |   created with, so choose it, and the slug, before you create wallets.
+    | allow_negative: lets a debit, transfer, reversal or adjustment take the
+    |   balance below zero.
+    | max_single_operation: a ceiling on one credit, debit or transfer, and
+    |   on the difference an adjustment makes. Reversals are exempt. A context
+    |   built with bypassingLimits() may go above it; the Filament plugin does
+    |   that for users who pass its "balances.override-limits" gate. Null
+    |   means no limit.
     |
     */
 
@@ -42,8 +48,11 @@ return [
     | Reasons
     |--------------------------------------------------------------------------
     |
-    | Every manual operation needs a free-text reason. Reason codes are an
-    | optional, reportable category on top of it.
+    | Every operation needs a free-text reason of at least reason_min_length
+    | characters. Reason codes are a reportable category on top of it. In the
+    | API a code is optional, but a code that isn't listed here is refused.
+    | The Filament plugin requires a code while this list has entries. Set it
+    | to [] to turn codes off.
     |
     */
 
@@ -62,6 +71,10 @@ return [
     |--------------------------------------------------------------------------
     | Tables
     |--------------------------------------------------------------------------
+    |
+    | The names of the two tables the package creates. Change them before you
+    | run the migrations.
+    |
     */
 
     'tables' => [
@@ -74,7 +87,8 @@ return [
     | Migrations
     |--------------------------------------------------------------------------
     |
-    | Set to false if you publish the migrations and run them yourself.
+    | Set to false if you publish the migrations (--tag=balances-migrations)
+    | and run them yourself. Otherwise both copies run and the second fails.
     |
     */
 

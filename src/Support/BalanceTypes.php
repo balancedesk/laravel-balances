@@ -46,16 +46,21 @@ final class BalanceTypes
     /**
      * The type for a wallet. Wallets created outside this package (for example the
      * bavix "default" wallet) fall back to an ad-hoc type built from the wallet row.
+     *
+     * Decimal places always come from the row. bavix calculates with those, and a wallet keeps
+     * the number it was created with when the configured type changes.
      */
     public function forWallet(Wallet $wallet): BalanceType
     {
-        return $this->forSlug($wallet->slug) ?? new BalanceType(
-            key: $wallet->slug,
-            label: $wallet->name,
+        $type = $this->forSlug($wallet->slug);
+
+        return new BalanceType(
+            key: $type->key ?? $wallet->slug,
+            label: $type->label ?? $wallet->name,
             slug: $wallet->slug,
             decimalPlaces: $wallet->decimal_places,
-            allowNegative: false,
-            maxSingleOperation: null,
+            allowNegative: $type->allowNegative ?? false,
+            maxSingleOperation: $type?->maxSingleOperation,
         );
     }
 

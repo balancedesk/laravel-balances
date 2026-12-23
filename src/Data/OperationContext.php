@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BalanceDesk\Balances\Data;
 
+use BalanceDesk\Balances\Exceptions\InvalidIdempotencyKey;
 use BalanceDesk\Balances\Exceptions\ReasonRequired;
 use Illuminate\Database\Eloquent\Model;
 
@@ -12,6 +13,9 @@ use Illuminate\Database\Eloquent\Model;
  */
 final readonly class OperationContext
 {
+    /** Length of the idempotency_key column. */
+    public const MAX_KEY_LENGTH = 191;
+
     /** @param array<string, mixed> $meta */
     public function __construct(
         public string $reason,
@@ -68,6 +72,11 @@ final readonly class OperationContext
 
         if ($this->reasonCode !== null && $codes !== [] && ! array_key_exists($this->reasonCode, $codes)) {
             throw new ReasonRequired("Unknown reason code [{$this->reasonCode}].");
+        }
+
+        if ($this->idempotencyKey !== null
+            && (trim($this->idempotencyKey) === '' || mb_strlen($this->idempotencyKey) > self::MAX_KEY_LENGTH)) {
+            throw new InvalidIdempotencyKey('An idempotency key needs 1 to '.self::MAX_KEY_LENGTH.' characters.');
         }
     }
 

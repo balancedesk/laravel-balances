@@ -16,55 +16,6 @@ use Illuminate\Support\Facades\DB;
  * requests look like in production.
  */
 
-/**
- * @param  Closure(Wallet): array<string, int>  $work
- * @return list<array<string, int>>
- */
-function race(Wallet $wallet, int $workers, Closure $work): array
-{
-    $dir = sys_get_temp_dir().'/balances-race-'.uniqid();
-    mkdir($dir);
-    DB::disconnect();
-
-    $pids = [];
-    for ($i = 0; $i < $workers; $i++) {
-        $pid = pcntl_fork();
-
-        if ($pid === 0) {
-            $result = ['error' => 1];
-            try {
-                DB::reconnect();
-                $result = $work(Wallet::query()->findOrFail($wallet->getKey()));
-            } catch (Throwable $e) {
-                $result = ['error' => 1, 'message' => $e::class.': '.$e->getMessage()];
-            } finally {
-                file_put_contents("{$dir}/{$i}.json", json_encode($result));
-                // Skip PHPUnit's shutdown handlers in the child.
-                posix_kill(posix_getpid(), SIGKILL);
-            }
-        }
-
-        $pids[] = $pid;
-    }
-
-    foreach ($pids as $pid) {
-        pcntl_waitpid($pid, $status);
-    }
-
-    DB::reconnect();
-
-    $results = [];
-    foreach (glob("{$dir}/*.json") as $file) {
-        $results[] = json_decode((string) file_get_contents($file), true);
-        unlink($file);
-    }
-    rmdir($dir);
-
-    expect($results)->toHaveCount($workers);
-
-    return $results;
-}
-
 it('never overdraws when workers debit the same wallet at once', function (): void {
     $wallet = makeUser()->balanceWallet('points');
     Balances::credit($wallet, 100, because());
