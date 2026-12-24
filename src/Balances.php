@@ -20,17 +20,21 @@ use BalanceDesk\Balances\Support\Amount;
 use BalanceDesk\Balances\Support\BalanceType;
 use BalanceDesk\Balances\Support\BalanceTypes;
 use Bavix\Wallet\Internal\Exceptions\TransactionFailedException;
+use Bavix\Wallet\Internal\Service\LockServiceInterface;
 use Bavix\Wallet\Models\Wallet;
 use Bavix\Wallet\Services\AtomicServiceInterface;
 use Bavix\Wallet\Services\BookkeeperServiceInterface;
 use Bavix\Wallet\Services\RegulatorServiceInterface;
 use Brick\Math\BigDecimal;
+use Brick\Math\Exception\RoundingNecessaryException;
 use Closure;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\Connection;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Str;
@@ -56,12 +60,19 @@ final class Balances
 {
     use DetectsConcurrencyErrors;
 
+    /** How many of the callers' transactions a deadlock ended, to tell whether a change from before it is still pending. */
+    private int $endedTransactions = 0;
+
+    /** Whether the caller may still be carrying on in a transaction that a deadlock ended. */
+    private bool $afterDeadlock = false;
+
     public function __construct(
         private readonly AtomicServiceInterface $atomic,
         private readonly BookkeeperServiceInterface $bookkeeper,
         private readonly RegulatorServiceInterface $regulator,
         private readonly BalanceTypes $types,
         private readonly Dispatcher $events,
+        private readonly LockServiceInterface $locks,
     ) {}
 
     public function credit(Wallet $wallet, string|int|float $amount, OperationContext $context): BalanceOperation
@@ -227,7 +238,12 @@ final class Balances
         /** @var Wallet $wallet */
         $wallet = $original->wallet()->firstOrFail();
         $type = $this->typeOf($wallet);
-        $amount = Amount::scale(Amount::negate($original->amount), $type->decimalPlaces);
+
+        try {
+            $amount = Amount::scale(Amount::negate($original->amount), $type->decimalPlaces);
+        } catch (RoundingNecessaryException) {
+            throw new OperationNotAllowed("This operation was made with more than the {$type->decimalPlaces} decimal places its wallet has now, so it cannot be reversed exactly.");
+        }
 
         $expect = ['type' => OperationType::Reversal, 'reverses_operation_id' => $original->getKey()];
 
@@ -403,8 +419,19 @@ final class Balances
         // Inside the caller's own transaction bavix neither opens nor rolls back one of its own.
         $nested = $wallets[0]->getConnection()->transactionLevel() > 0;
 
-        $operation = function () use ($wallets, $context, $expect, $callback): BalanceOperation {
+        $this->assertNotAfterDeadlock($wallets[0]);
+
+        // Not so after a schema change on MySQL, which commits it. What it changed is final then.
+        $callersIsOpen = $nested && $wallets[0]->getConnection()->getPdo()->inTransaction();
+
+        $free = array_filter(array_column($wallets, 'uuid'), fn (string $uuid): bool => ! $this->locks->isBlocked($uuid));
+        $hasLocks = false;
+        $registered = false;
+
+        $operation = function () use ($wallets, $context, $expect, $callback, &$hasLocks, &$registered): BalanceOperation {
+            $hasLocks = true;
             $this->lockAndSync($wallets);
+            $registered = true;
 
             return $this->findReplay($context, $expect) ?? $callback();
         };
@@ -417,7 +444,19 @@ final class Balances
         } catch (Throwable $exception) {
             $exception = $this->unwrap($exception);
 
-            if ($nested && $this->endedCallersTransaction($exception)) {
+            // bavix lets go of registered wallets when the caller's transaction ends. It would keep
+            // the locks this call took on others until they time out, and refuse the next request.
+            if ($nested && $hasLocks && ! $registered) {
+                $this->locks->releases($free);
+            }
+
+            if ($callersIsOpen && $this->endedCallersTransaction($exception, $wallets[0]->getConnection())) {
+                // Nothing of that transaction is left, so bavix must not write its changes either if
+                // the caller catches this and commits.
+                $this->regulator->purge();
+                $this->endedTransactions++;
+                $this->afterDeadlock = true;
+
                 throw $exception;
             }
 
@@ -445,40 +484,120 @@ final class Balances
      * stays there. bavix writes its ledger entry before our audit row, so a failure in between
      * would otherwise leave the money moved when the caller catches the exception and commits.
      *
-     * The savepoint undoes the rows. bavix also holds each wallet's pending change in memory
-     * until the outer commit, so that is put back to what it was before the operation.
+     * The savepoint undoes the rows. bavix also holds each wallet's pending change in memory until
+     * the outermost commit, so what the operation added there is taken back: now if it fails, or
+     * later if the caller rolls back a nested transaction around it and commits the outer one.
      *
      * @param  list<Wallet>  $wallets
      * @param  Closure(): BalanceOperation  $operation
      */
     private function inSavepoint(array $wallets, Closure $operation): BalanceOperation
     {
-        $pending = array_map(fn (Wallet $wallet): string => $this->regulator->diff($wallet), $wallets);
+        $connection = $wallets[0]->getConnection();
 
-        try {
-            return $wallets[0]->getConnection()->transaction($operation);
-        } catch (Throwable $exception) {
-            foreach ($wallets as $index => $wallet) {
-                $added = BigDecimal::of($this->regulator->diff($wallet))->minus($pending[$index]);
+        return $connection->transaction(function () use ($connection, $wallets, $operation): BalanceOperation {
+            $before = $this->pendingChanges($wallets);
 
-                if (! $added->isZero()) {
-                    $this->regulator->decrease($wallet, (string) $added);
-                }
+            try {
+                $result = $operation();
+                $added = $this->pendingChanges($wallets, since: $before);
+                $ended = $this->endedTransactions;
+                $callersLevel = $connection->transactionLevel() - 1;
+
+                // Laravel runs this when this savepoint, or any transaction of the caller around it,
+                // is rolled back. It isn't the TransactionRolledBack event, because Laravel doesn't
+                // fire that for a nested transaction that ends in a deadlock or a lock timeout.
+                // It needs Laravel 13.21, the first to run this for a savepoint that already ended;
+                // composer.json asks for a later one.
+                $connection->afterRollBack(function () use ($connection, $wallets, $added, $ended, $callersLevel): void {
+                    // Laravel goes by the connection's name, so a rollback on another connection of the
+                    // same name ("mysql::write") runs this too. That one leaves our level as it was.
+                    if ($connection->transactionLevel() < $callersLevel && $ended === $this->endedTransactions) {
+                        $this->takeBack($wallets, $added);
+                    }
+                });
+
+                return $result;
+            } catch (Throwable $exception) {
+                $this->takeBack($wallets, $this->pendingChanges($wallets, since: $before));
+
+                throw $exception;
             }
+        });
+    }
 
-            throw $exception;
+    /**
+     * What bavix will add to each wallet's row on commit, in the wallet's smallest unit.
+     *
+     * @param  list<Wallet>  $wallets
+     * @param  list<BigDecimal>|null  $since  subtract these earlier figures
+     * @return list<BigDecimal>
+     */
+    private function pendingChanges(array $wallets, ?array $since = null): array
+    {
+        return array_map(
+            fn (Wallet $wallet, ?BigDecimal $earlier): BigDecimal => BigDecimal::of($this->regulator->diff($wallet))->minus($earlier ?? 0),
+            $wallets,
+            $since ?? [],
+        );
+    }
+
+    /**
+     * @param  list<Wallet>  $wallets
+     * @param  list<BigDecimal>  $changes
+     */
+    private function takeBack(array $wallets, array $changes): void
+    {
+        foreach ($wallets as $index => $wallet) {
+            if (! $changes[$index]->isZero()) {
+                $this->regulator->decrease($wallet, (string) $changes[$index]);
+            }
         }
     }
 
     /**
-     * MySQL answers a deadlock by rolling back the whole transaction, the caller's work included.
-     * "Nothing was changed" would be untrue, so the caller gets Laravel's DeadlockException, which
-     * DB::transaction() also needs to see to run its remaining attempts.
+     * MySQL answers a deadlock by rolling back the whole transaction, the caller's work included. With
+     * innodb_rollback_on_timeout it does the same when a lock wait times out. "Nothing was changed"
+     * would be untrue, so the caller gets Laravel's DeadlockException, which DB::transaction() also
+     * needs to see to run its remaining attempts.
      */
-    private function endedCallersTransaction(Throwable $exception): bool
+    private function endedCallersTransaction(Throwable $exception, Connection $connection): bool
     {
-        return $exception instanceof DeadlockException
-            && str_contains($exception->getMessage(), 'Deadlock found when trying to get lock');
+        if (! $exception instanceof DeadlockException || ! $connection instanceof MySqlConnection) {
+            return false;
+        }
+
+        // PDO only learns that the transaction is over from the next statement that works. Without
+        // one, the caller's commit would also seem to succeed and announce what MySQL undid.
+        $connection->scalar('select 1', useReadPdo: false);
+
+        return ! $connection->getPdo()->inTransaction();
+    }
+
+    /**
+     * Refuse a call in a transaction that a deadlock has already ended, when the caller caught that
+     * exception and carried on. Laravel still counts the transaction as open, but every statement now
+     * commits at once and a row lock holds nobody back, so the call could overwrite another
+     * process's change.
+     *
+     * It has to be an exception Laravel knows as a concurrency error: for any other one, a nested
+     * DB::transaction() fails to roll back to its savepoint, which is gone, and the outer one then
+     * ends as if it had been committed.
+     *
+     * A transaction that a schema change committed isn't refused. What bavix still has to write
+     * belongs to ledger entries that are final by then, and it would drop that on a rollback.
+     */
+    private function assertNotAfterDeadlock(Wallet $wallet): void
+    {
+        $connection = $wallet->getConnection();
+
+        $this->afterDeadlock = $this->afterDeadlock
+            && $connection->transactionLevel() > 0
+            && ! $connection->getPdo()->inTransaction();
+
+        if ($this->afterDeadlock) {
+            throw new DeadlockException('A deadlock has already ended this transaction. Nothing was changed. Run the whole transaction again.', 40001);
+        }
     }
 
     /**

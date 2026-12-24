@@ -7,7 +7,7 @@ Safe balance changes with an audit log for Laravel apps, on top of
 gift balances: any number of balance types per user, each with its own decimal places,
 overdraft rule and per-operation limit.
 
-Works with bavix/laravel-wallet 12 and Laravel 13. It isn't a loyalty engine: points don't expire,
+Works with bavix/laravel-wallet 12 and Laravel 13.33 or newer. It isn't a loyalty engine: points don't expire,
 and there are no earn or redeem rules yet.
 
 Full documentation: [balancedesk.dev/docs](https://balancedesk.dev/docs/).
@@ -47,7 +47,7 @@ bavix directly is simpler. Set up a shared lock store for it, as described in
 
 ## Install
 
-Requires PHP 8.3 or newer and Laravel 13. Composer installs `bavix/laravel-wallet` 12 with it.
+Requires PHP 8.3 or newer and Laravel 13.33 or newer. Composer installs `bavix/laravel-wallet` 12 with it.
 
 ```bash
 composer require balancedesk/laravel-balances
@@ -183,21 +183,23 @@ decimal places than the wallet has. Anything else throws `InvalidAmount`; nothin
 ### Inside your own transaction
 
 You can call `Balances` inside a `DB::transaction()` of your own, for example to save an order and
-credit its points together. Everything is committed or rolled back as one, as long as you commit or
-roll back the whole transaction.
+credit its points together. Everything is committed or rolled back as one.
 
-**Don't roll back only part of it.** If a nested `DB::transaction()` or savepoint of your own contains
-a `Balances` call, don't roll it back and then commit the outer transaction. bavix keeps the change
-in memory until the outer commit, so the wallet's balance would still change, with no entry in the
-ledger or the audit log.
+You can also roll back only part of it. When a nested `DB::transaction()` is rolled back and the outer
+one is committed, the `Balances` calls inside the nested one are undone and the others are kept. Use
+Laravel's own methods for this (`DB::transaction()`, `DB::beginTransaction()`, `DB::rollBack()`). bavix
+keeps each change in memory until the outer commit, so the wallet's balance would still change if you
+roll back to a savepoint with raw SQL, or if the nested transaction calls bavix directly.
 
 If an operation is refused, only that operation is undone. You can catch the exception and carry on.
 
 A lock is different. When another process holds the wallet too long, the call throws `WalletBusy`.
 When MySQL ends your whole transaction because of a deadlock, it throws Laravel's
-`DeadlockException` instead, because everything you did in that transaction is gone. In both
-cases, retry the whole transaction rather than carrying on inside it. For deadlocks, Laravel does
-it for you if you allow more than one attempt:
+`DeadlockException` instead, because everything you did in that transaction is gone. The same goes
+for a lock timeout on a server with `innodb_rollback_on_timeout` on. In both
+cases, retry the whole transaction rather than carrying on inside it. If you catch the
+`DeadlockException` and carry on, every later `Balances` call that would change something in that
+transaction throws it again. For deadlocks, Laravel retries for you if you allow more than one attempt:
 
 ```php
 DB::transaction(function () use ($order, $points, $context) {
@@ -206,9 +208,18 @@ DB::transaction(function () use ($order, $points, $context) {
 }, attempts: 3);
 ```
 
+Retry the whole transaction after a deadlock in a query of your own, too. `Balances` can't see that
+one, so it doesn't refuse later calls. If you catch it and carry on, the wallet's balance can keep
+changes that MySQL has already undone.
+
 Keep these transactions short. On MySQL, `Balances::freeze()` waits until other open transactions
 that called `Balances` have ended. Calling `freeze()` in your own transaction after another
 `Balances` call can deadlock with others doing the same, so allow more than one attempt there too.
+
+A transaction that keeps changing the same wallet for more than a few seconds, such as thousands of
+payouts from one wallet, throws `WalletBusy`, and nothing of it is saved unless you catch that and
+commit. The cause is bavix's own lock, which lasts one second by default. Split the work into
+several transactions, or set `WALLET_LOCK_TTL` to more seconds than the whole transaction takes.
 
 ### The context
 
@@ -287,6 +298,9 @@ Event::listen(function (BalanceOperationRecorded $event) {
 });
 ```
 
+Don't use bavix's own events for this. When you roll back a nested transaction and commit the outer
+one, bavix's `TransactionCreatedEvent` still announces the entries that were rolled back.
+
 ## Concurrency and bavix settings
 
 bavix/laravel-wallet keeps balances in a cache and writes the whole balance back on
@@ -336,7 +350,7 @@ either way.
 
 - Freezes, limits, the reason rule and the audit log are enforced by `Balances`. Code that calls bavix's `deposit()` or `withdraw()` directly skips all of them. Route every change through the service.
 - `Balances::balanceOf()` reads the committed row when no transaction is open. Inside a transaction it includes changes made earlier in that transaction. Prefer it over `$wallet->balance`, which can be stale in queue workers and Octane.
-- Keep the `wallets` table and the `balance_operations` table on the same database connection so they commit together.
+- This package's tables use your app's default database connection. Keep the `wallets` table on it too, so a balance and its audit entry commit together.
 - In your own tests, `balances:check` can report a mismatch that isn't real when the test uses Laravel's `RefreshDatabase`. That trait wraps each test in a transaction that never commits, and bavix writes the wallet's balance on commit. Use `DatabaseMigrations` for tests that run the check or read the `wallets.balance` column.
 - Use PostgreSQL or MySQL in production. SQLite is fine for tests but can't show real concurrency, and it returns decimals loosely.
 - The audit log is append-only at the model level: `$operation->update()`, `save()` and `delete()` throw. Query-builder writes such as `BalanceOperation::query()->update()` or `DB::table('balance_operations')` skip model events, so they aren't blocked. To enforce it in the database too, run the app as a database user without `UPDATE` and `DELETE` on that table, or add a trigger.
@@ -369,18 +383,19 @@ The race tests fork worker processes that hit the same wallet at once, on Postgr
 MySQL. They are skipped unless a database is configured (they need the `pcntl` and `posix`
 extensions). CI runs them three times in a row on PostgreSQL 17 and MySQL 8.4, together with
 the `Database` suite, which checks the schema against things SQLite doesn't enforce, such as
-UUID and ULID actor keys. The workflow is in `.github/workflows/tests.yml`; runs are public on
-the [Actions tab](https://github.com/balancedesk/laravel-balances/actions).
+UUID and ULID actor keys. The `Transactions` suite, about rollbacks inside a caller's transaction,
+runs on the configured database, or on SQLite without one. The workflow is in
+`.github/workflows/tests.yml`; runs are public on the [Actions tab](https://github.com/balancedesk/laravel-balances/actions).
 
 ```bash
 # PostgreSQL (the default driver)
 BALANCES_DB_DATABASE=balances_test BALANCES_DB_USERNAME=postgres BALANCES_DB_PASSWORD=secret \
-  vendor/bin/pest --testsuite=Concurrency,Database
+  vendor/bin/pest --testsuite=Concurrency,Database,Transactions
 
 # MySQL, for example in Docker:
 # docker run -d -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=balances_test -p 33306:3306 mysql:8.4
 BALANCES_DB_DRIVER=mysql BALANCES_DB_PORT=33306 BALANCES_DB_DATABASE=balances_test \
-  BALANCES_DB_USERNAME=root BALANCES_DB_PASSWORD=secret vendor/bin/pest --testsuite=Concurrency,Database
+  BALANCES_DB_USERNAME=root BALANCES_DB_PASSWORD=secret vendor/bin/pest --testsuite=Concurrency,Database,Transactions
 ```
 
 `BALANCES_DB_HOST` defaults to `127.0.0.1` and `BALANCES_DB_PORT` to the driver's usual port.

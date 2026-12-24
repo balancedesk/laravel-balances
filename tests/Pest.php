@@ -19,6 +19,11 @@ uses(TestCase::class)
 
 uses(RealDatabaseTestCase::class)->in('Concurrency', 'Database');
 
+// How a rollback behaves differs per database, so these run on whichever one is configured, else SQLite.
+uses(getenv('BALANCES_DB_DATABASE') ? RealDatabaseTestCase::class : TestCase::class)
+    ->afterEach(fn () => expect(app(LedgerCheck::class)->drift())->toBe([]))
+    ->in('Transactions');
+
 function makeUser(string $name = 'Customer'): User
 {
     return User::query()->create([

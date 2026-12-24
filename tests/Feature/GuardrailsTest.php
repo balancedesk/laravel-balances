@@ -136,3 +136,12 @@ it('still reports real drift', function (): void {
 
     DB::table('wallets')->where('id', $wallet->getKey())->update(['balance' => 10]);
 });
+
+it('refuses to reverse an operation that the wallet can no longer express', function (): void {
+    $wallet = makeUser()->balanceWallet('store_credit');
+    $credit = Balances::credit($wallet, '10.50', because());
+    DB::table('wallets')->where('id', $wallet->getKey())->update(['decimal_places' => 0]);
+
+    expect(fn () => Balances::reverse($credit, because('Credited by mistake')))
+        ->toThrow(OperationNotAllowed::class, 'cannot be reversed exactly');
+});

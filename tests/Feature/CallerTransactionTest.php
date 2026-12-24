@@ -94,19 +94,6 @@ function failNextWalletLock(string $message): void
     });
 }
 
-it('lets DB::transaction() retry after MySQL rolled the caller\'s transaction back', function (): void {
-    $wallet = makeUser()->balanceWallet('points');
-    failNextWalletLock('Deadlock found when trying to get lock; try restarting transaction');
-    $attempts = 0;
-
-    DB::transaction(function () use ($wallet, &$attempts): void {
-        $attempts++;
-        Balances::credit($wallet, 10, because());
-    }, attempts: 3);
-
-    expect($attempts)->toBe(2)->and(dbBalance($wallet))->toBe('10');
-});
-
 it('reports a busy wallet with its cause when the caller\'s transaction is still usable', function (): void {
     $wallet = makeUser()->balanceWallet('points');
     failNextWalletLock('Lock wait timeout exceeded; try restarting transaction');

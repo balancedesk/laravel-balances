@@ -8,6 +8,7 @@ use BalanceDesk\Balances\Exceptions\OperationNotAllowed;
 use BalanceDesk\Balances\Support\BalanceTypes;
 use Bavix\Wallet\Models\Wallet;
 use Bavix\Wallet\Traits\HasWallets;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 
 /**
@@ -44,7 +45,13 @@ trait HasBalances
         } catch (UniqueConstraintViolationException) {
             // Another request created it first (unique holder + slug index).
             // That index also counts a soft-deleted wallet, which getWallet() doesn't return.
-            $existing = $this->wallets()->withTrashed()->where('slug', $balanceType->slug)->firstOrFail();
+            // Inside the caller's transaction a plain read can miss that wallet (MySQL REPEATABLE READ);
+            // a locking read can't.
+            $existing = $this->wallets()
+                ->withTrashed()
+                ->where('slug', $balanceType->slug)
+                ->when($this->wallets()->getConnection()->transactionLevel() > 0, fn (Builder $query) => $query->sharedLock())
+                ->firstOrFail();
 
             if ($existing->trashed()) {
                 throw new OperationNotAllowed("This customer's {$balanceType->label} wallet was deleted. Restore it to use it again.");

@@ -4,6 +4,30 @@ All notable changes to `balancedesk/laravel-balances` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 package uses [Semantic Versioning](https://semver.org/).
 
+## 1.2.0 - 2026-12-23
+
+This release fixes five more ways to end up with a wrong balance when `Balances` is called inside a
+transaction of your own. No migration is needed.
+
+After updating, run `php artisan balances:check` once. It lists any wallet whose balance doesn't match its ledger.
+
+### Fixed
+
+- Rolling back a nested transaction and then committing the outer one no longer leaves the nested operations in the wallet's balance. This was the known limit of 1.1.0. It works for `DB::transaction()` and for `beginTransaction()` and `rollBack()`, at any depth, but not for savepoints you roll back with raw SQL.
+- A transaction on another database connection, opened while a transaction with a `Balances` call was still open, could make the wallet's balance lose that call's change or count it twice. The same fix covers direct bavix calls. It also covers a second connection with the same name, such as `mysql::write`, unless you then roll back a nested transaction around the call: Laravel keeps track of transactions by connection name, and that connection's commit makes it forget ours.
+- When MySQL ended a caller's transaction because of a deadlock in a `Balances` call, and the caller caught the exception and committed, the balance kept changes that MySQL had undone.
+- After such a deadlock, later `Balances` calls in the same transaction ran without a row lock and could overwrite another process's change. They now throw `DeadlockException` too, so `DB::transaction()` can run the whole transaction again if you allow more than one attempt.
+- The same happened when a lock wait timed out on a MySQL server with `innodb_rollback_on_timeout` on, which ends the whole transaction too. The call threw `WalletBusy`, which says that nothing was changed. It now throws `DeadlockException`.
+- `balanceWallet()` inside your own transaction threw `ModelNotFoundException` on MySQL when another request had just created the customer's first wallet.
+- After `DB::purge()`, which tenancy packages call on every switch, all `Balances` calls outside a transaction threw `WalletBusy` until the process ended.
+- A call refused before it had locked the wallet's row, inside your own transaction, kept the wallet busy for the next request until `WALLET_LOCK_TTL` ran out.
+- `reverse()` throws `OperationNotAllowed`, and not an exception of the maths library, for a wallet whose decimal places were lowered by hand.
+
+### Changed
+
+- `composer.json` asks for Laravel 13.33 or newer, which the nested rollback fix relies on. Older versions could not be installed before either, because they don't allow the `brick/math` 1.0 this package needs.
+- The README explains what happens when you roll back only part of a transaction, that bavix's own events can announce entries that were rolled back, and that a transaction working on one wallet for more than a few seconds can throw `WalletBusy`.
+
 ## 1.1.0 - 2026-12-22
 
 This release fixes two ways to end up with a wrong balance when `Balances` is called inside a

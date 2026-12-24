@@ -7,6 +7,9 @@
         <testsuite name="Feature">
             <directory>tests/Feature</directory>
         </testsuite>
+        <testsuite name="Transactions">
+            <directory>tests/Transactions</directory>
+        </testsuite>
         <testsuite name="Concurrency">
             <directory>tests/Concurrency</directory>
         </testsuite>

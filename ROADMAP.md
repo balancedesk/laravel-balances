@@ -22,6 +22,7 @@ The dates are targets, not promises. Order follows what buyers ask for.
 
 ## Under consideration
 
+- Changing one wallet for more than a few seconds in a single transaction without raising `WALLET_LOCK_TTL`
 - Support for Filament panels with tenancy
 - Multi-currency store credit with exchange records
 - A customer-facing balance history component for your own frontend
